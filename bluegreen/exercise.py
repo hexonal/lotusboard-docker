@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Exercise a real promotion and rollback while probing all ingress paths."""
+from __future__ import annotations
+
 from collections import Counter
 import hashlib
 import json
@@ -10,20 +12,34 @@ import manage as m
 
 
 def main():
+    cfg = m.load_settings()
     active = m.load()['active']
     target = next(slot for slot in m.SLOTS if slot != active)
     done = threading.Event()
     probes, transfers = [], []
+    probe_token = cfg['LOTUSBOARD_DEPLOYMENT_PROBE_TOKEN'].strip()
     endpoints = {
-        'host84': 'http://127.0.0.1:84',
-        'public-tunnel': 'https://v2-proxy.996icu.wiki',
-        'public-nginx': 'https://v2.996icu.wiki',
+        'host84': f"http://127.0.0.1:{cfg['LOTUSBOARD_GATEWAY_HOST_PORT']}",
+        'public-tunnel': cfg['LOTUSBOARD_PUBLIC_TUNNEL_URL'].rstrip('/'),
+        'public-nginx': cfg['LOTUSBOARD_PUBLIC_NGINX_URL'].rstrip('/'),
     }
+
+    def _headers(label):
+        headers = {'Cache-Control': 'no-cache'}
+        if label == 'host84':
+            headers['Host'] = cfg['LOTUSBOARD_HOST']
+        if probe_token:
+            headers['X-Deployment-Probe'] = probe_token
+        return headers
+
     def probe(label, base):
         while not done.is_set():
             item = {'time': time.time(), 'entry': label}
             try:
-                request = urllib.request.Request(base + '/api/v1/guest/comm/config?deployment_probe=' + str(time.time_ns()), headers={'Cache-Control': 'no-cache'})
+                request = urllib.request.Request(
+                    base + '/api/v1/guest/comm/config?deployment_probe=' + str(time.time_ns()),
+                    headers=_headers(label),
+                )
                 with urllib.request.urlopen(request, timeout=8) as response:
                     item.update(status=response.status, slot=response.headers.get('X-Deployment-Slot'))
                     assert isinstance(json.loads(response.read())['data'], dict)
@@ -31,11 +47,15 @@ def main():
                 item['error'] = type(exc).__name__
             probes.append(item)
             done.wait(.2 if label == 'host84' else 1)
+
     def transfer():
         item = {'started': time.time()}
         try:
             expected = hashlib.sha256((m.SOURCE / 'public/assets/admin/umi.js').read_bytes()).hexdigest()
-            request = urllib.request.Request(endpoints['host84'] + '/assets/admin/umi.js', headers={'Accept-Encoding': 'identity'})
+            headers = {'Accept-Encoding': 'identity', 'Host': cfg['LOTUSBOARD_HOST']}
+            if probe_token:
+                headers['X-Deployment-Probe'] = probe_token
+            request = urllib.request.Request(endpoints['host84'] + '/assets/admin/umi.js', headers=headers)
             digest, length = hashlib.sha256(), 0
             with urllib.request.urlopen(request, timeout=15) as response:
                 item['start_slot'] = response.headers.get('X-Deployment-Slot')
@@ -50,6 +70,7 @@ def main():
         except Exception as exc:
             item['error'] = type(exc).__name__
         transfers.append(item)
+
     threads = [threading.Thread(target=probe, args=entry) for entry in endpoints.items()]
     for thread in threads:
         thread.start()
@@ -64,9 +85,22 @@ def main():
         done.set()
         for thread in threads:
             thread.join()
-        failures = [p for p in probes if p.get('status') != 200 or p.get('error') or p.get('slot') not in m.SLOTS]
-        result = {'samples': len(probes), 'failures': len(failures), 'observed': dict(Counter(p['entry'] + ':' + str(p.get('slot')) for p in probes)), 'transfers': transfers, 'probes': probes}
-        m.atomic(m.ROOT / 'exercise-evidence.json', json.dumps(result, indent=2))
+        # Public endpoints intentionally hide X-Deployment-Slot unless LOTUSBOARD_DEPLOYMENT_PROBE_TOKEN is set.
+        failures = [
+            p for p in probes
+            if p.get('status') != 200
+            or p.get('error')
+            or ((p['entry'] == 'host84' or probe_token) and p.get('slot') not in m.SLOTS)
+            or (p['entry'] != 'host84' and not probe_token and p.get('slot') is not None)
+        ]
+        result = {
+            'samples': len(probes),
+            'failures': len(failures),
+            'observed': dict(Counter(p['entry'] + ':' + str(p.get('slot')) for p in probes)),
+            'transfers': transfers,
+            'probes': probes,
+        }
+        m.atomic(m.ROOT / 'exercise-evidence.json', json.dumps(result, indent=2), mode=0o600)
         print(json.dumps({k: v for k, v in result.items() if k != 'probes'}), flush=True)
     assert not failures and len(transfers) == 2 and all(t.get('hash_matches') for t in transfers)
 

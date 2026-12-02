@@ -1,4 +1,5 @@
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+TZ=Asia/Shanghai
 APP_DISABLE_CONFIG_CACHE=true
 APP_CONFIG_CACHE=/runtime/cache/config.php
 APP_SERVICES_CACHE=/runtime/cache/services.php

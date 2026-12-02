@@ -6,7 +6,7 @@ stop_scheduler() {
     kill -TERM "$cron_pid" 2>/dev/null || true
     wait "$cron_pid" 2>/dev/null || true
     deadline=$(( $(date +%s) + 120 ))
-    while pgrep -f 'artisan schedule:run' >/dev/null; do
+    while pgrep -f '/www/artisan ' >/dev/null || pgrep -f 'artisan schedule:run' >/dev/null; do
         if [ "$(date +%s)" -ge "$deadline" ]; then
             echo 'Scheduler invocation did not drain within 120 seconds' >&2
             exit 1

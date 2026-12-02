@@ -1,5 +1,6 @@
 __pycache__/
 .deploy.lock
+config.env
 state.json
 handoff.json
 compose.json

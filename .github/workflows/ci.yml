@@ -1,0 +1,67 @@
+name: Blue-Green Deployment CI
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install PyYAML
+        run: python3 -m pip install --no-cache-dir pyyaml
+
+      - name: Set up PHP 8.4
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          coverage: none
+
+      - name: Python compile and unit tests
+        run: |
+          python3 -m py_compile bluegreen/manage.py bluegreen/migrate.py bluegreen/exercise.py bluegreen/test_bluegreen.py
+          python3 -m unittest discover -s bluegreen -p 'test_*.py' -v
+
+      - name: PHP syntax lint
+        run: |
+          php -l bluegreen/verify.php
+          php -l bluegreen/conf/scheduler-health.php
+
+      - name: Shell script syntax check and legacy update guard
+        run: |
+          sh -n update.sh
+          sh -n bluegreen/conf/scheduler.sh
+          if ./update.sh >/dev/null 2>&1; then
+            echo "ERROR: update.sh must exit non-zero" >&2
+            exit 1
+          fi
+
+      - name: Validate Caddy 2.11.9 configs (web + gateway h2c/h1)
+        run: |
+          mkdir -p /tmp/caddy-validate
+          python3 bluegreen/manage.py gateway-config blue > /tmp/caddy-validate/gateway-h2c.Caddyfile
+          LOTUSBOARD_GATEWAY_H2C=false python3 bluegreen/manage.py gateway-config blue > /tmp/caddy-validate/gateway-h1.Caddyfile
+          docker run --rm \
+            -v "$PWD/bluegreen/conf/web.Caddyfile:/etc/caddy/web.Caddyfile:ro" \
+            -v "/tmp/caddy-validate:/etc/caddy/rendered:ro" \
+            caddy:2.11.9-alpine sh -c '
+              caddy validate --config /etc/caddy/web.Caddyfile --adapter caddyfile &&
+              caddy validate --config /etc/caddy/rendered/gateway-h2c.Caddyfile --adapter caddyfile &&
+              caddy validate --config /etc/caddy/rendered/gateway-h1.Caddyfile --adapter caddyfile
+            '

@@ -1,0 +1,38 @@
+{
+    admin off
+    grace_period 75s
+    servers {
+        protocols h1 h2 h2c
+        # Trust private Docker/proxy ranges (and legacy RFC 3849 Docker IPv6 prefix
+        # 2001:db8::/32 until migrated to ULA fd00::/8) so X-Forwarded-For / Proto
+        # from the v2board-new gateway survive into PHP-FPM.
+        trusted_proxies static private_ranges 2001:db8::/32
+    }
+}
+
+:80 {
+    root * /www/public
+    @internal path /fpm-status /fpm-ping /fpm-status/* /fpm-ping/*
+    respond @internal 404
+
+    @versioned_assets {
+        path /assets/* /theme/*/assets/*
+        query v=*
+    }
+    header @versioned_assets Cache-Control "public, max-age=31536000, immutable"
+
+    @static_assets {
+        path /assets/* /theme/*/assets/*
+        not query v=*
+    }
+    header @static_assets Cache-Control "public, max-age=86400, stale-while-revalidate=604800"
+
+    php_fastcgi unix//run/php/php-cgi.sock {
+        dial_timeout 5s
+        read_timeout 100s
+        write_timeout 30s
+    }
+    file_server {
+        precompressed zstd gzip
+    }
+}
